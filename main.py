@@ -1,6 +1,7 @@
 """100% free daily agent: Gemini script -> edge-tts voice -> Pexels clips -> ffmpeg -> YouTube."""
 import asyncio, json, os, pathlib, random, subprocess, requests
 import edge_tts
+from music import make_music
 from google import genai
 from google.genai import types
 from google.oauth2.credentials import Credentials
@@ -13,6 +14,8 @@ VOICE = os.environ.get("VOICE") or "ur-PK-AsadNeural"  # ur-PK-UzmaNeural, en-US
 PRIVACY = os.environ.get("PRIVACY") or "private"  # private / unlisted / public
 TEXT_MODEL = os.environ.get("TEXT_MODEL") or "gemini-3.5-flash-lite"
 UPLOAD_MODE = os.environ.get("UPLOAD_MODE") or "appscript"  # appscript (permanent, no token expiry) or api
+MUSIC = (os.environ.get("MUSIC") or "on").lower() != "off"
+MUSIC_VOLUME = os.environ.get("MUSIC_VOLUME") or "0.17"
 HISTORY = pathlib.Path("history.json")
 W = pathlib.Path("work")
 W.mkdir(exist_ok=True)
@@ -143,8 +146,24 @@ def assemble(clips, audio, duration, out="video.mp4"):
         segs.append(s)
     lst = W / "list.txt"
     lst.write_text("".join(f"file '{s.name}'\n" for s in segs))
-    sh("ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-i", str(audio),
-       "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-shortest", out)
+    if MUSIC:
+        music = W / "music.wav"
+        mood = make_music(duration + 1.0, music)
+        print("Music mood:", mood)
+        voice_n = W / "voice_n.wav"
+        sh("ffmpeg", "-y", "-i", str(audio), "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
+           "-ar", "44100", "-ac", "1", str(voice_n))
+        audio = voice_n
+        fc = (f"[1:a]asplit=2[v][vs];"
+              f"[2:a]volume={MUSIC_VOLUME}[m0];"
+              f"[m0][vs]sidechaincompress=threshold=0.04:ratio=6:attack=30:release=500[m];"
+              f"[v][m]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]")
+        sh("ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-i", str(audio),
+           "-i", str(music), "-filter_complex", fc, "-map", "0:v", "-map", "[a]",
+           "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", out)
+    else:
+        sh("ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-i", str(audio),
+           "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-shortest", out)
     return out
 
 
