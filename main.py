@@ -12,6 +12,7 @@ LANGUAGE = os.environ.get("LANGUAGE") or "Urdu"
 VOICE = os.environ.get("VOICE") or "ur-PK-AsadNeural"  # ur-PK-UzmaNeural, en-US-GuyNeural, hi-IN-MadhurNeural
 PRIVACY = os.environ.get("PRIVACY") or "private"  # private / unlisted / public
 TEXT_MODEL = os.environ.get("TEXT_MODEL") or "gemini-3.5-flash-lite"
+UPLOAD_MODE = os.environ.get("UPLOAD_MODE") or "appscript"  # appscript (permanent, no token expiry) or api
 HISTORY = pathlib.Path("history.json")
 W = pathlib.Path("work")
 W.mkdir(exist_ok=True)
@@ -175,6 +176,22 @@ def upload(path, idea):
     return resp["id"]
 
 
+def publish_for_appscript(path, idea):
+    """Save video + metadata for the Release step; Apps Script uploads it to YouTube."""
+    import datetime, shutil
+    out = pathlib.Path("latest")
+    out.mkdir(exist_ok=True)
+    shutil.copy(path, out / "video.mp4")
+    meta = {
+        "id": datetime.datetime.utcnow().strftime("%Y%m%d-%H%M%S"),
+        "title": idea["title"][:100],
+        "description": idea["description"] + "\n\nStock footage: Pixabay/Pexels",
+        "tags": idea["tags"],
+    }
+    (out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
+    print("Saved for Apps Script:", meta["id"])
+
+
 if __name__ == "__main__":
     history = load_history()
     idea = make_idea(history)
@@ -182,7 +199,10 @@ if __name__ == "__main__":
     audio, dur = make_voice(idea["narration"])
     clips = fetch_clips(idea["search_terms"], 6)
     video = assemble(clips, audio, dur)
-    vid_id = upload(video, idea)
-    print("Uploaded: https://youtube.com/watch?v=" + vid_id)
+    if UPLOAD_MODE == "api":
+        vid_id = upload(video, idea)
+        print("Uploaded: https://youtube.com/watch?v=" + vid_id)
+    else:
+        publish_for_appscript(video, idea)
     history.append(idea["title"])
     HISTORY.write_text(json.dumps(history, ensure_ascii=False, indent=1))

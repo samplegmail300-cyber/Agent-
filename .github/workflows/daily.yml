@@ -31,6 +31,14 @@ jobs:
           LANGUAGE: ${{ vars.LANGUAGE }}
           VOICE: ${{ vars.VOICE }}
           PRIVACY: ${{ vars.PRIVACY }}
+          UPLOAD_MODE: ${{ vars.UPLOAD_MODE }}
+      - name: Publish release for Apps Script
+        if: ${{ vars.UPLOAD_MODE != 'api' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --cleanup-tag -y || true
+          gh release create latest latest/video.mp4 latest/meta.json --title "latest" --notes "Auto-generated video for YouTube upload"
       - name: Save history
         run: |
           git config user.name "bot"
