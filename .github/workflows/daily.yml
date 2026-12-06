@@ -1,7 +1,7 @@
 name: daily-video
 on:
   schedule:
-    - cron: "0 5 * * *"   # har roz 05:00 UTC = 10:00 AM Pakistan
+    - cron: "0 1 * * *"   # har roz 01:00 UTC = 06:00 AM Pakistan
   workflow_dispatch: {}
 
 permissions:
