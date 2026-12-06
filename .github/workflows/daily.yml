@@ -32,6 +32,8 @@ jobs:
           VOICE: ${{ vars.VOICE }}
           PRIVACY: ${{ vars.PRIVACY }}
           UPLOAD_MODE: ${{ vars.UPLOAD_MODE }}
+          MUSIC: ${{ vars.MUSIC }}
+          MUSIC_VOLUME: ${{ vars.MUSIC_VOLUME }}
       - name: Publish release for Apps Script
         if: ${{ vars.UPLOAD_MODE != 'api' }}
         env:
