@@ -1,5 +1,8 @@
-"""100% free daily agent: Gemini script -> edge-tts voice -> Pexels clips -> ffmpeg -> YouTube."""
-import asyncio, json, os, pathlib, random, subprocess, time, requests
+"""Free daily Shorts agent.
+Gemini script (scenes) -> fact-check pass -> per-scene voice (edge-tts) -> matching stock clips
+-> animated captions + music (ffmpeg) -> upload.
+"""
+import asyncio, json, os, pathlib, random, re, subprocess, time, requests
 import edge_tts
 from music import make_music
 from google import genai
@@ -11,11 +14,14 @@ from googleapiclient.http import MediaFileUpload
 NICHE = os.environ.get("CHANNEL_NICHE") or "interesting and surprising facts"
 LANGUAGE = os.environ.get("LANGUAGE") or "Urdu"
 VOICE = os.environ.get("VOICE") or "ur-PK-AsadNeural"  # ur-PK-UzmaNeural, en-US-GuyNeural, hi-IN-MadhurNeural
+RATE = os.environ.get("VOICE_RATE") or "+6%"
 PRIVACY = os.environ.get("PRIVACY") or "private"  # private / unlisted / public
 TEXT_MODEL = os.environ.get("TEXT_MODEL") or "gemini-3.5-flash-lite"
 UPLOAD_MODE = os.environ.get("UPLOAD_MODE") or "appscript"  # appscript (permanent, no token expiry) or api
 MUSIC = (os.environ.get("MUSIC") or "on").lower() != "off"
 MUSIC_VOLUME = os.environ.get("MUSIC_VOLUME") or "0.17"
+CAPTIONS = (os.environ.get("CAPTIONS") or "on").lower() != "off"
+FONTS_DIR = os.environ.get("FONTS_DIR") or "/usr/share/fonts"
 HISTORY = pathlib.Path("history.json")
 W = pathlib.Path("work")
 W.mkdir(exist_ok=True)
@@ -25,24 +31,46 @@ GROQ_KEY = os.environ.get("GROQ_API_KEY")
 client = genai.Client(api_key=GEMINI_KEY) if GEMINI_KEY else None
 
 
-def sh(*cmd):
-    subprocess.run(cmd, check=True, capture_output=True)
+def font_name():
+    if os.environ.get("FONT"):
+        return os.environ["FONT"]
+    lang = LANGUAGE.lower()
+    if any(k in lang for k in ("urdu", "arabic", "persian", "farsi", "pashto")):
+        return "Noto Naskh Arabic"
+    if "hindi" in lang:
+        return "Noto Sans Devanagari"
+    return "Noto Sans"
+
+
+def sh(*cmd, cwd=None):
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError(f"{cmd[0]} failed:\n{r.stderr[-1500:]}")
+    return r.stdout
+
+
+def duration_of(path):
+    return float(sh("ffprobe", "-v", "error", "-show_entries", "format=duration",
+                    "-of", "default=nw=1:nk=1", str(path)).strip())
 
 
 def load_history():
     return json.loads(HISTORY.read_text()) if HISTORY.exists() else []
 
 
-def make_idea(history):
-    prompt = f"""You run a YouTube Shorts channel about: {NICHE}.
-Language of narration/title/description: {LANGUAGE}.
-Already made (do NOT repeat): {history[-40:]}
-Return JSON with keys:
-- title: catchy, max 80 chars, in {LANGUAGE}
-- description: 2-3 lines in {LANGUAGE} plus hashtags including #Shorts
-- tags: list of 8 strings
-- narration: a 40-second spoken script (about 90-110 words) in {LANGUAGE}, strong hook in the first sentence, plain text only, no emojis or stage directions
-- search_terms: list of 6 short ENGLISH keywords (1-2 words) for stock footage that matches the story"""
+# ---------------------------------------------------------------- script
+
+FORMATS = [
+    "Myth vs fact: open with a belief most people hold, then reveal what is actually true",
+    "One mind-blowing number: build the whole story around a single surprising, true figure",
+    "A grounded 'what would happen if' thought experiment based on real science",
+    "A mini story with a twist at the very end",
+    "Three quick facts about ONE subject, each better than the last",
+    "A common mistake: what most people get wrong about everyday things, and the right way",
+]
+
+
+def llm_json(prompt):
     last = None
     if client:
         for attempt in range(4):  # Gemini 5xx / overload is usually temporary
@@ -74,106 +102,286 @@ Return JSON with keys:
     return json.loads(r.json()["choices"][0]["message"]["content"])
 
 
-def make_voice(text):
-    path = W / "voice.mp3"
-    asyncio.run(edge_tts.Communicate(text, VOICE).save(str(path)))
-    out = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-         "-of", "default=nw=1:nk=1", str(path)],
-        check=True, capture_output=True, text=True,
+def valid(idea):
+    sc = idea.get("scenes")
+    return (
+        isinstance(idea.get("title"), str)
+        and isinstance(sc, list)
+        and 5 <= len(sc) <= 12
+        and all(isinstance(x, dict) and x.get("text") and isinstance(x.get("keywords"), list) and x["keywords"] for x in sc)
+        and isinstance(idea.get("tags"), list)
+        and isinstance(idea.get("description"), str)
     )
-    return path, float(out.stdout.strip())
 
 
-def fetch_clips(terms, n):
+SCHEMA = f"""Return JSON with keys:
+- title: scroll-stopping, curiosity-driven, max 70 chars, in {LANGUAGE}. No clickbait lies.
+- description: 2 short lines in {LANGUAGE} + a final line of 4-5 hashtags including #Shorts
+- tags: list of 8 strings
+- scenes: list of 7 to 9 scenes. Each scene is {{"text": ..., "keywords": [...]}}
+   * text: ONE short spoken sentence (6-14 words) in {LANGUAGE}, plain text, no emojis, no stage directions
+   * keywords: 3 concrete ENGLISH stock-footage search terms for what we should SEE while that sentence is spoken
+     (specific visible things, e.g. "honey jar", "ancient egypt tomb" - not abstract words). Most specific first."""
+
+
+def make_idea(history):
+    fmt = random.choice(FORMATS)
+    prompt = f"""You write viral YouTube Shorts scripts for a channel about: {NICHE}.
+Language: {LANGUAGE}. Format for today's video: {fmt}.
+Already made (do NOT repeat the topic): {history[-40:]}
+
+Rules:
+- Scene 1 is the HOOK: a surprising claim or a question that makes people stay. No greetings, no "welcome".
+- Keep a fast rhythm; every sentence must add something new. Total spoken length about 35-45 seconds.
+- The LAST scene must create a loop or invite comments (a question the viewer will want to answer).
+- ONLY use well-established, verifiable facts. If you are not sure a fact is true, pick a different fact.
+{SCHEMA}"""
+    idea = None
+    for _ in range(3):
+        try:
+            cand = llm_json(prompt)
+            if valid(cand):
+                idea = cand
+                break
+        except Exception as e:
+            print("idea attempt failed:", e)
+    if not idea:
+        raise RuntimeError("Gemini/Groq ne sahi script nahi di")
+    # second pass: fact-check + stronger hook
+    try:
+        check = llm_json(f"""You are a strict fact-checker and a Shorts editor.
+Review this script JSON. 1) Verify every factual claim; replace anything doubtful, exaggerated or unverifiable
+with a well-established fact. 2) Make scene 1 a stronger hook. 3) Keep language {LANGUAGE} and the same JSON schema.
+{SCHEMA}
+
+Script JSON:
+{json.dumps(idea, ensure_ascii=False)}""")
+        if valid(check):
+            idea = check
+            print("Fact-check pass applied")
+    except Exception as e:
+        print("Fact-check pass skipped:", e)
+    return idea
+
+
+# ---------------------------------------------------------------- voice
+
+async def _tts(texts):
+    paths = []
+    for i, t in enumerate(texts):
+        p = W / f"scene{i}.mp3"
+        for attempt in range(3):
+            try:
+                await edge_tts.Communicate(t, VOICE, rate=RATE).save(str(p))
+                break
+            except Exception as e:
+                if attempt == 2:
+                    raise
+                print("tts retry:", e)
+                await asyncio.sleep(3)
+        paths.append(p)
+    return paths
+
+
+def make_voice(texts):
+    """One voice file per scene -> exact scene durations. Returns (voice.wav, [durations])."""
+    mp3s = asyncio.run(_tts(texts))
+    durs, wavs = [], []
+    for i, p in enumerate(mp3s):
+        d = duration_of(p) + (0.75 if i == len(mp3s) - 1 else 0.22)
+        w = W / f"scene{i}.wav"
+        sh("ffmpeg", "-y", "-i", str(p), "-ar", "44100", "-ac", "1",
+           "-af", "apad", "-t", f"{d:.3f}", str(w))
+        durs.append(d)
+        wavs.append(w)
+    lst = W / "voice_list.txt"
+    lst.write_text("".join(f"file '{w.name}'\n" for w in wavs))
+    raw = W / "voice_raw.wav"
+    sh("ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(raw))
+    out = W / "voice_n.wav"
+    sh("ffmpeg", "-y", "-i", str(raw), "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
+       "-ar", "44100", "-ac", "1", str(out))
+    return out, durs
+
+
+# ---------------------------------------------------------------- footage
+
+def search_pixabay(q):
+    r = requests.get(
+        "https://pixabay.com/api/videos/", timeout=60,
+        params={"key": os.environ["PIXABAY_API_KEY"], "q": q[:95], "per_page": 12, "safesearch": "true"},
+    )
+    r.raise_for_status()
+    out = []
+    for h in r.json().get("hits", []):
+        v = h.get("videos", {})
+        pick = v.get("large") if (v.get("large", {}).get("url") and 0 < v["large"].get("size", 0) < 60e6) else None
+        pick = pick or v.get("medium") or v.get("small")
+        if not pick or not pick.get("url"):
+            continue
+        out.append({"id": f"pb{h['id']}", "url": pick["url"], "dur": h.get("duration", 0),
+                    "portrait": pick.get("height", 0) > pick.get("width", 0)})
+    return out
+
+
+def search_pexels(q):
+    r = requests.get(
+        "https://api.pexels.com/videos/search", timeout=60,
+        headers={"Authorization": os.environ["PEXELS_API_KEY"]},
+        params={"query": q, "orientation": "portrait", "per_page": 10},
+    )
+    r.raise_for_status()
+    out = []
+    for v in r.json().get("videos", []):
+        files = sorted(v.get("video_files", []), key=lambda f: abs((f.get("height") or 0) - 1920))
+        if files:
+            out.append({"id": f"px{v['id']}", "url": files[0]["link"], "dur": v.get("duration", 0), "portrait": True})
+    return out
+
+
+def search_clips(q):
     if os.environ.get("PEXELS_API_KEY"):
-        return fetch_clips_pexels(terms, n)
+        try:
+            res = search_pexels(q)
+            if res:
+                return res
+        except Exception as e:
+            print("pexels failed:", e)
     if os.environ.get("PIXABAY_API_KEY"):
-        return fetch_clips_pixabay(terms, n)
+        return search_pixabay(q)
     raise RuntimeError("PEXELS_API_KEY ya PIXABAY_API_KEY set karein")
 
 
-def fetch_clips_pixabay(terms, n):
-    paths, seen = [], set()
-    for term in terms:
-        if len(paths) >= n:
-            break
-        r = requests.get(
-            "https://pixabay.com/api/videos/", timeout=60,
-            params={"key": os.environ["PIXABAY_API_KEY"], "q": term, "per_page": 15},
-        )
-        r.raise_for_status()
-        hits = [h for h in r.json().get("hits", []) if h["id"] not in seen]
-        if not hits:
+def find_clip(keywords, seen, tag):
+    for kw in keywords:
+        try:
+            cands = [c for c in search_clips(kw) if c["id"] not in seen and c["dur"] >= 2]
+        except Exception as e:
+            print(f"search '{kw}' failed: {e}")
             continue
-        h = random.choice(hits)
-        seen.add(h["id"])
-        v = h["videos"].get("medium") or h["videos"].get("small") or h["videos"]["tiny"]
-        p = W / f"clip{len(paths)}.mp4"
-        p.write_bytes(requests.get(v["url"], timeout=120).content)
-        paths.append(p)
-    if not paths:
-        raise RuntimeError("Pixabay se koi clip nahi mili")
-    return paths
-
-
-def fetch_clips_pexels(terms, n):
-    headers = {"Authorization": os.environ["PEXELS_API_KEY"]}
-    paths, seen = [], set()
-    for term in terms:
-        if len(paths) >= n:
-            break
-        r = requests.get(
-            "https://api.pexels.com/videos/search", headers=headers, timeout=60,
-            params={"query": term, "orientation": "portrait", "per_page": 8},
-        )
-        r.raise_for_status()
-        vids = [v for v in r.json().get("videos", []) if v["id"] not in seen]
-        if not vids:
+        cands.sort(key=lambda c: not c["portrait"])  # keep relevance order, portrait first
+        if not cands:
             continue
-        v = random.choice(vids)
-        seen.add(v["id"])
-        files = sorted(v["video_files"], key=lambda f: abs((f.get("height") or 0) - 1920))
-        data = requests.get(files[0]["link"], timeout=120).content
-        p = W / f"clip{len(paths)}.mp4"
+        c = random.choice(cands[:3])
+        try:
+            data = requests.get(c["url"], timeout=180).content
+        except Exception as e:
+            print("download failed:", e)
+            continue
+        p = W / f"clip_{tag}.mp4"
         p.write_bytes(data)
-        paths.append(p)
-    if not paths:
-        raise RuntimeError("Pexels se koi clip nahi mili")
-    return paths
+        seen.add(c["id"])
+        print(f"scene {tag}: '{kw}' -> {c['id']}")
+        return p
+    return None
 
 
-def assemble(clips, audio, duration, out="video.mp4"):
-    seg = duration / len(clips) + 0.3
+# ---------------------------------------------------------------- video
+
+def render_scene(i, clip, dur):
+    clip_dur = duration_of(clip)
+    loop = clip_dur < dur + 0.3
+    ss = 0 if loop else random.uniform(0, max(0, clip_dur - dur - 0.3))
+    vf = (
+        "scale=1166:2074:force_original_aspect_ratio=increase,"
+        f"crop=1080:1920:x='(iw-1080)/2*(1+0.12*sin(t*0.35+{i}))':y='(ih-1920)/2',"
+        "eq=contrast=1.06:saturation=1.12,fps=30,setsar=1,format=yuv420p"
+    )
+    out = W / f"seg{i}.mp4"
+    cmd = ["ffmpeg", "-y"]
+    if loop:
+        cmd += ["-stream_loop", "-1"]
+    cmd += ["-ss", f"{ss:.2f}", "-i", str(clip), "-t", f"{dur:.3f}", "-vf", vf, "-an",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", str(out)]
+    sh(*cmd)
+    return out
+
+
+def ass_time(t):
+    h, rem = divmod(t, 3600)
+    m, s = divmod(rem, 60)
+    return f"{int(h)}:{int(m):02d}:{s:05.2f}"
+
+
+def build_ass(texts, durs, path):
+    """Big pop-in captions, 3 words at a time, timed by character count inside each scene."""
+    head = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Cap,{font_name()},112,&H00FFFFFF,&H000000FF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,1,8,3,2,70,70,430,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    lines, t0 = [], 0.0
+    for text, d in zip(texts, durs):
+        words = re.sub(r"[{}\\]", "", text).split()
+        chunks = [" ".join(words[k:k + 3]) for k in range(0, len(words), 3)] or [text]
+        total = sum(len(c) for c in chunks) or 1
+        speech = max(0.5, d - 0.25)
+        t = t0
+        for c in chunks:
+            cd = speech * len(c) / total
+            lines.append(
+                f"Dialogue: 0,{ass_time(t)},{ass_time(t + cd)},Cap,,0,0,0,,"
+                r"{\fscx82\fscy82\t(0,110,\fscx100\fscy100)}" + c
+            )
+            t += cd
+        t0 += d
+    pathlib.Path(path).write_text(head + "\n".join(lines) + "\n", encoding="utf-8")
+
+
+def assemble(idea, out="video.mp4"):
+    scenes = idea["scenes"]
+    texts = [s["text"].strip() for s in scenes]
+    voice, durs = make_voice(texts)
+    total = sum(durs)
+
+    seen, clips = set(), []
+    for i, s in enumerate(scenes):
+        kws = [k for k in s["keywords"] if isinstance(k, str)] + [kk for kk in idea.get("tags", [])[:2] if isinstance(kk, str)]
+        clips.append(find_clip(kws + ["abstract background", "nature"], seen, i))
+    got = [c for c in clips if c]
+    if not got:
+        raise RuntimeError("Koi footage nahi mili")
     segs = []
-    for i, c in enumerate(clips):
-        s = W / f"seg{i}.mp4"
-        sh("ffmpeg", "-y", "-stream_loop", "-1", "-i", str(c), "-t", f"{seg:.2f}",
-           "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,setsar=1",
-           "-an", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", str(s))
-        segs.append(s)
+    for i, (c, d) in enumerate(zip(clips, durs)):
+        segs.append(render_scene(i, c or random.choice(got), d))
+
     lst = W / "list.txt"
     lst.write_text("".join(f"file '{s.name}'\n" for s in segs))
+    sh("ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "list.txt", "-c", "copy", "video_raw.mp4", cwd=W)
+
+    vf = "null"
+    if CAPTIONS:
+        build_ass(texts, durs, W / "subs.ass")
+        vf = f"subtitles=subs.ass:fontsdir={FONTS_DIR}"
+
+    outp = str(pathlib.Path(out).resolve())
+    enc = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+           "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-shortest", outp]
     if MUSIC:
-        music = W / "music.wav"
-        mood = make_music(duration + 1.0, music)
-        print("Music mood:", mood)
-        voice_n = W / "voice_n.wav"
-        sh("ffmpeg", "-y", "-i", str(audio), "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
-           "-ar", "44100", "-ac", "1", str(voice_n))
-        audio = voice_n
-        fc = (f"[1:a]asplit=2[v][vs];"
+        make_music(total + 1.0, W / "music.wav")
+        fc = (f"[0:v]{vf}[vo];[1:a]asplit=2[v][vs];"
               f"[2:a]volume={MUSIC_VOLUME}[m0];"
               f"[m0][vs]sidechaincompress=threshold=0.04:ratio=6:attack=30:release=500[m];"
               f"[v][m]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]")
-        sh("ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-i", str(audio),
-           "-i", str(music), "-filter_complex", fc, "-map", "0:v", "-map", "[a]",
-           "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", out)
+        sh("ffmpeg", "-y", "-i", "video_raw.mp4", "-i", "voice_n.wav", "-i", "music.wav",
+           "-filter_complex", fc, "-map", "[vo]", "-map", "[a]", *enc, cwd=W)
     else:
-        sh("ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-i", str(audio),
-           "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-shortest", out)
+        sh("ffmpeg", "-y", "-i", "video_raw.mp4", "-i", "voice_n.wav",
+           "-filter_complex", f"[0:v]{vf}[vo]", "-map", "[vo]", "-map", "1:a", *enc, cwd=W)
+    print(f"Video ready: {total:.1f}s, {len(scenes)} scenes")
     return out
 
+
+# ---------------------------------------------------------------- upload
 
 def upload(path, idea):
     creds = Credentials(
@@ -223,9 +431,7 @@ if __name__ == "__main__":
     history = load_history()
     idea = make_idea(history)
     print("Idea:", idea["title"])
-    audio, dur = make_voice(idea["narration"])
-    clips = fetch_clips(idea["search_terms"], 6)
-    video = assemble(clips, audio, dur)
+    video = assemble(idea)
     if UPLOAD_MODE == "api":
         vid_id = upload(video, idea)
         print("Uploaded: https://youtube.com/watch?v=" + vid_id)
