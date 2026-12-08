@@ -1,7 +1,7 @@
 name: daily-video
 on:
   schedule:
-    - cron: "0 1 * * *"   # har roz 01:00 UTC = 06:00 AM Pakistan
+    - cron: "30 23 * * *"   # 23:30 UTC = 04:30 AM Pakistan (GitHub kabhi 1-2 ghante late chalata hai)
   workflow_dispatch: {}
 
 permissions:
@@ -39,8 +39,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete latest --cleanup-tag -y || true
-          gh release create latest latest/video.mp4 latest/meta.json --title "latest" --notes "Auto-generated video for YouTube upload"
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest latest/video.mp4 latest/meta.json --clobber
+          else
+            gh release create latest latest/video.mp4 latest/meta.json --title "latest" --notes "Auto-generated video for YouTube upload"
+          fi
       - name: Save history
         run: |
           git config user.name "bot"

@@ -1,5 +1,5 @@
 """100% free daily agent: Gemini script -> edge-tts voice -> Pexels clips -> ffmpeg -> YouTube."""
-import asyncio, json, os, pathlib, random, subprocess, requests
+import asyncio, json, os, pathlib, random, subprocess, time, requests
 import edge_tts
 from music import make_music
 from google import genai
@@ -43,15 +43,23 @@ Return JSON with keys:
 - tags: list of 8 strings
 - narration: a 40-second spoken script (about 90-110 words) in {LANGUAGE}, strong hook in the first sentence, plain text only, no emojis or stage directions
 - search_terms: list of 6 short ENGLISH keywords (1-2 words) for stock footage that matches the story"""
+    last = None
     if client:
-        r = client.models.generate_content(
-            model=TEXT_MODEL,
-            contents=prompt,
-            config=types.GenerateContentConfig(response_mime_type="application/json"),
-        )
-        return json.loads(r.text)
+        for attempt in range(4):  # Gemini 5xx / overload is usually temporary
+            try:
+                r = client.models.generate_content(
+                    model=TEXT_MODEL,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(response_mime_type="application/json"),
+                )
+                return json.loads(r.text)
+            except Exception as e:
+                last = e
+                print(f"Gemini attempt {attempt + 1} failed: {e}")
+                time.sleep(20 * (attempt + 1))
     if not GROQ_KEY:
-        raise RuntimeError("GEMINI_API_KEY ya GROQ_API_KEY set karein")
+        raise last or RuntimeError("GEMINI_API_KEY ya GROQ_API_KEY set karein")
+    print("Falling back to Groq")
     r = requests.post(
         "https://api.groq.com/openai/v1/chat/completions",
         headers={"Authorization": f"Bearer {GROQ_KEY}"},

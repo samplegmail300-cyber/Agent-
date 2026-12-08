@@ -5,7 +5,7 @@
 var REPO = "samplegmail300-cyber/Agent-";
 var PRIVACY = "private"; // change to "public" when you are happy with the videos
 var BASE = "https://github.com/" + REPO + "/releases/download/latest/";
-var STALE_HOURS = 30;    // warn if no new video was made for this long
+var STALE_HOURS = 20;    // runs once a day: if the video is older than this, GitHub did not make a new one
 
 function notify_(subject, body) {
   var to = Session.getEffectiveUser().getEmail();
@@ -30,14 +30,25 @@ function checkAndUpload() {
   }
 }
 
+// Network hiccups ("Address unavailable") are temporary: retry a few times.
+function fetch_(url) {
+  var err;
+  for (var i = 0; i < 4; i++) {
+    try {
+      var res = UrlFetchApp.fetch(url, {muteHttpExceptions: true, followRedirects: true});
+      if (res.getResponseCode() === 200) return res;
+      err = new Error("HTTP " + res.getResponseCode() + " for " + url);
+    } catch (e) {
+      err = e;
+    }
+    Utilities.sleep(15000 * (i + 1));
+  }
+  throw err;
+}
+
 function run_() {
   var props = PropertiesService.getScriptProperties();
-  var metaRes = UrlFetchApp.fetch(BASE + "meta.json", {muteHttpExceptions: true, followRedirects: true});
-  if (metaRes.getResponseCode() !== 200) {
-    alertOnce_("norelease", 12, "Shorts agent: no video found on GitHub",
-      "Could not read the latest release (HTTP " + metaRes.getResponseCode() + "). Check the Actions tab of " + REPO + ".");
-    return;
-  }
+  var metaRes = fetch_(BASE + "meta.json");
   var meta = JSON.parse(metaRes.getContentText());
 
   // Stale check: id looks like 20261206-083659 (UTC)
@@ -56,7 +67,7 @@ function run_() {
     Logger.log("Nothing new.");
     return;
   }
-  var blob = UrlFetchApp.fetch(BASE + "video.mp4", {followRedirects: true}).getBlob().setName("video.mp4");
+  var blob = fetch_(BASE + "video.mp4").getBlob().setName("video.mp4");
   var resource = {
     snippet: {title: meta.title, description: meta.description, tags: meta.tags, categoryId: "27"},
     status: {privacyStatus: PRIVACY, selfDeclaredMadeForKids: false}
@@ -68,10 +79,10 @@ function run_() {
   notify_("Shorts agent: video uploaded", meta.title + "\n\n" + url + "\n\nPrivacy: " + PRIVACY);
 }
 
-// Run this ONCE: it creates the hourly trigger.
+// Run this ONCE: it creates ONE daily trigger (runs between 7 and 8 AM Pakistan time).
 function setup() {
   ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); });
-  ScriptApp.newTrigger("checkAndUpload").timeBased().everyHours(1).create();
+  ScriptApp.newTrigger("checkAndUpload").timeBased().atHour(7).everyDays(1).create();
   notify_("Shorts agent: notifications are on", "You will get an email for every upload, failure, or missing video.");
   Logger.log("Trigger created.");
 }
