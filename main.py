@@ -120,8 +120,9 @@ SCHEMA = f"""Return JSON with keys:
 - tags: list of 8 strings
 - scenes: list of 7 to 9 scenes. Each scene is {{"text": ..., "keywords": [...]}}
    * text: ONE short spoken sentence (6-14 words) in {LANGUAGE}, plain text, no emojis, no stage directions
-   * keywords: 3 concrete ENGLISH stock-footage search terms for what we should SEE while that sentence is spoken
-     (specific visible things, e.g. "honey jar", "ancient egypt tomb" - not abstract words). Most specific first."""
+   * keywords: 3 ENGLISH stock-footage search terms for what we should SEE while that sentence is spoken.
+     Use simple 1-2 word subjects that exist in stock libraries (e.g. "honey", "pyramid", "ocean waves", "octopus").
+     Never use abstract words. Most specific first, the last one should be a broad safe fallback."""
 
 
 def make_idea(history):
@@ -135,6 +136,9 @@ Rules:
 - Keep a fast rhythm; every sentence must add something new. Total spoken length about 35-45 seconds.
 - The LAST scene must create a loop or invite comments (a question the viewer will want to answer).
 - ONLY use well-established, verifiable facts. If you are not sure a fact is true, pick a different fact.
+- Pick a topic that is VISUAL: something free stock footage can really show (animals, ocean, space, nature,
+  food, weather, human body, cities, famous places, machines). Avoid topics about cleaning tips, apps,
+  abstract ideas or anything that needs specific products or text on screen.
 {SCHEMA}"""
     idea = None
     for _ in range(3):
