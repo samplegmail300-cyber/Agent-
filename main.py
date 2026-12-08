@@ -22,7 +22,13 @@ MUSIC = (os.environ.get("MUSIC") or "on").lower() != "off"
 MUSIC_VOLUME = os.environ.get("MUSIC_VOLUME") or "0.17"
 CAPTIONS = (os.environ.get("CAPTIONS") or "on").lower() != "off"
 FONTS_DIR = os.environ.get("FONTS_DIR") or "/usr/share/fonts"
-HISTORY = pathlib.Path("history.json")
+MODE = (os.environ.get("MODE") or "facts").lower()  # facts = daily facts channel, promo = brand advertisement
+BRAND = (os.environ.get("PROMO_BRAND") or "").strip()
+ABOUT = (os.environ.get("PROMO_ABOUT") or "").strip()
+CTA = (os.environ.get("PROMO_CTA") or "").strip()
+PROMO = MODE == "promo"
+HISTORY = pathlib.Path("history_promo.json" if PROMO else "history.json")
+OUT_DIR = "promo_out" if PROMO else "latest"
 W = pathlib.Path("work")
 W.mkdir(exist_ok=True)
 
@@ -168,6 +174,61 @@ Script JSON:
     return idea
 
 
+PROMO_SCHEMA = f"""Return JSON with keys:
+- title: attention-grabbing, max 70 chars, in {LANGUAGE}, honest (no false promises)
+- description: 2 short lines in {LANGUAGE} + a line with the call to action + a last line of 4-5 hashtags including #Shorts
+- tags: list of 8 strings
+- social_post: a ready-to-paste LinkedIn/X post in {LANGUAGE}, max 260 characters, with the call to action and 2-3 hashtags
+- scenes: EXACTLY 5 scenes, each {{"text": ..., "keywords": [...]}}
+   * text: ONE short spoken sentence (5-12 words) in {LANGUAGE}, plain text, no emojis
+   * keywords: 3 ENGLISH stock-footage search terms (simple 1-2 word subjects people can SEE, never abstract words)"""
+
+
+def make_promo_idea(history):
+    prompt = f"""You write short vertical video advertisements (18-28 seconds when spoken) for a personal brand.
+Brand name: {BRAND}
+About the brand (the ONLY facts you may use): {ABOUT}
+Call to action: {CTA or "Follow / subscribe"}
+Language: {LANGUAGE}.
+Angles already used (do NOT repeat): {history[-20:]}
+
+Structure of the 5 scenes:
+1 HOOK: a problem, question or curiosity gap the target viewer cares about (no greetings).
+2-3 WHAT the brand offers, using only facts from the About text.
+4 BENEFIT: what the viewer gets by following (no numbers or guarantees).
+5 CTA: say the brand name and the call to action clearly.
+Rules: never invent statistics, results, awards, clients, testimonials, prices or guarantees. No "best", "No.1", "guaranteed" claims.
+Choose a different angle each time (problem-first, behind-the-scenes, myth-busting, value-first, question).
+{PROMO_SCHEMA}"""
+    idea = None
+    for _ in range(3):
+        try:
+            cand = llm_json(prompt)
+            if valid(cand) and len(cand["scenes"]) == 5 and cand.get("social_post"):
+                idea = cand
+                break
+        except Exception as e:
+            print("promo attempt failed:", e)
+    if not idea:
+        raise RuntimeError("Gemini/Groq ne sahi promo script nahi di")
+    try:
+        check = llm_json(f"""You are a strict ad compliance editor. Review this ad script JSON.
+Remove or rewrite anything that is not supported by the About text: invented numbers, results, awards, clients,
+testimonials, prices, guarantees, superlatives. Keep exactly 5 scenes, the same JSON schema and the language {LANGUAGE}.
+Make sure scene 1 is a strong hook and scene 5 names the brand and the call to action.
+About text: {ABOUT}
+{PROMO_SCHEMA}
+
+Script JSON:
+{json.dumps(idea, ensure_ascii=False)}""")
+        if valid(check) and len(check["scenes"]) == 5 and check.get("social_post"):
+            idea = check
+            print("Claims-check pass applied")
+    except Exception as e:
+        print("Claims-check pass skipped:", e)
+    return idea
+
+
 # ---------------------------------------------------------------- voice
 
 async def _tts(texts):
@@ -301,13 +362,25 @@ def render_scene(i, clip, dur):
     return out
 
 
+PALETTES = [("0x0f2027", "0x2c5364"), ("0x1a1a2e", "0x0f3460"), ("0x2b1055", "0x7597de"), ("0x141e30", "0x243b55")]
+
+
+def render_endcard(i, dur):
+    c0, c1 = random.choice(PALETTES)
+    out = W / f"seg{i}.mp4"
+    sh("ffmpeg", "-y", "-f", "lavfi", "-i",
+       f"gradients=s=1080x1920:d={dur:.3f}:r=30:c0={c0}:c1={c1}:speed=0.04",
+       "-vf", "format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", str(out))
+    return out
+
+
 def ass_time(t):
     h, rem = divmod(t, 3600)
     m, s = divmod(rem, 60)
     return f"{int(h)}:{int(m):02d}:{s:05.2f}"
 
 
-def build_ass(texts, durs, path):
+def build_ass(texts, durs, path, brand=None):
     """Big pop-in captions, 3 words at a time, timed by character count inside each scene."""
     head = f"""[Script Info]
 ScriptType: v4.00+
@@ -319,6 +392,8 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Cap,{font_name()},112,&H00FFFFFF,&H000000FF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,1,8,3,2,70,70,430,1
+Style: Mark,{font_name()},54,&H00FFFFFF,&H000000FF,&H00000000,&H96000000,-1,0,0,0,100,100,2,0,1,3,1,8,60,60,110,1
+Style: Brand,{font_name()},150,&H00FFFFFF,&H000000FF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,1,6,4,8,60,60,520,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -338,6 +413,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             )
             t += cd
         t0 += d
+    if brand:
+        brand = re.sub(r"[{}\\]", "", brand)
+        end_start = sum(durs[:-1])
+        lines.append(f"Dialogue: 1,{ass_time(0.3)},{ass_time(end_start)},Mark,,0,0,0,,{{\\fad(300,300)}}{brand}")
+        lines.append(f"Dialogue: 1,{ass_time(end_start)},{ass_time(sum(durs))},Brand,,0,0,0,,{{\\fad(350,0)}}{brand}")
     pathlib.Path(path).write_text(head + "\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -348,7 +428,11 @@ def assemble(idea, out="video.mp4"):
     total = sum(durs)
 
     seen, clips = set(), []
+    last = len(scenes) - 1
     for i, s in enumerate(scenes):
+        if PROMO and i == last:
+            clips.append(None)  # brand end card, no footage
+            continue
         kws = [k for k in s["keywords"] if isinstance(k, str)] + [kk for kk in idea.get("tags", [])[:2] if isinstance(kk, str)]
         clips.append(find_clip(kws + ["abstract background", "nature"], seen, i))
     got = [c for c in clips if c]
@@ -356,7 +440,10 @@ def assemble(idea, out="video.mp4"):
         raise RuntimeError("Koi footage nahi mili")
     segs = []
     for i, (c, d) in enumerate(zip(clips, durs)):
-        segs.append(render_scene(i, c or random.choice(got), d))
+        if PROMO and i == last:
+            segs.append(render_endcard(i, d))
+        else:
+            segs.append(render_scene(i, c or random.choice(got), d))
 
     lst = W / "list.txt"
     lst.write_text("".join(f"file '{s.name}'\n" for s in segs))
@@ -364,7 +451,7 @@ def assemble(idea, out="video.mp4"):
 
     vf = "null"
     if CAPTIONS:
-        build_ass(texts, durs, W / "subs.ass")
+        build_ass(texts, durs, W / "subs.ass", brand=BRAND if PROMO else None)
         vf = f"subtitles=subs.ass:fontsdir={FONTS_DIR}"
 
     outp = str(pathlib.Path(out).resolve())
@@ -418,7 +505,7 @@ def upload(path, idea):
 def publish_for_appscript(path, idea):
     """Save video + metadata for the Release step; Apps Script uploads it to YouTube."""
     import datetime, shutil
-    out = pathlib.Path("latest")
+    out = pathlib.Path(OUT_DIR)
     out.mkdir(exist_ok=True)
     shutil.copy(path, out / "video.mp4")
     meta = {
@@ -427,13 +514,17 @@ def publish_for_appscript(path, idea):
         "description": idea["description"] + "\n\nStock footage: Pixabay/Pexels",
         "tags": idea["tags"],
     }
+    if idea.get("social_post"):
+        meta["social_post"] = idea["social_post"]
     (out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
     print("Saved for Apps Script:", meta["id"])
 
 
 if __name__ == "__main__":
+    if PROMO and not (BRAND and ABOUT):
+        raise SystemExit("PROMO_BRAND aur PROMO_ABOUT variables set karein (repo Settings -> Variables)")
     history = load_history()
-    idea = make_idea(history)
+    idea = make_promo_idea(history) if PROMO else make_idea(history)
     print("Idea:", idea["title"])
     video = assemble(idea)
     if UPLOAD_MODE == "api":

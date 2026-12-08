@@ -1,0 +1,60 @@
+name: promo-video
+on:
+  schedule:
+    - cron: "0 0 * * 1,3,5"   # Mon/Wed/Fri 00:00 UTC = 05:00 AM Pakistan
+  workflow_dispatch:
+    inputs:
+      brand:
+        description: "Brand name (optional, else PROMO_BRAND variable)"
+        required: false
+      about:
+        description: "About text (optional, else PROMO_ABOUT variable)"
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core
+      - run: pip install -r requirements.txt
+      - run: python main.py
+        env:
+          MODE: promo
+          PROMO_BRAND: ${{ inputs.brand || vars.PROMO_BRAND }}
+          PROMO_ABOUT: ${{ inputs.about || vars.PROMO_ABOUT }}
+          PROMO_CTA: ${{ vars.PROMO_CTA }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          LANGUAGE: ${{ vars.PROMO_LANGUAGE || vars.LANGUAGE }}
+          VOICE: ${{ vars.PROMO_VOICE || vars.VOICE }}
+          MUSIC: ${{ vars.MUSIC }}
+          CAPTIONS: ${{ vars.CAPTIONS }}
+          VOICE_RATE: ${{ vars.VOICE_RATE }}
+          MUSIC_VOLUME: ${{ vars.MUSIC_VOLUME }}
+      - name: Publish release for Apps Script
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view promo >/dev/null 2>&1; then
+            gh release upload promo promo_out/video.mp4 promo_out/meta.json --clobber
+          else
+            gh release create promo promo_out/video.mp4 promo_out/meta.json --title "promo" --notes "Auto-generated promo video for YouTube upload"
+          fi
+      - name: Save history
+        run: |
+          git config user.name "bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add history_promo.json
+          git commit -m "update promo history" || echo "nothing"
+          git pull --rebase origin main || true
+          git push
