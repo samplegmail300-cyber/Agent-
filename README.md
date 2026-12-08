@@ -1,39 +1,82 @@
-# Free daily YouTube Shorts agent
+# AI Shorts Agent
 
-Roz khud: Gemini script likhta hai -> edge-tts awaaz -> Pexels free footage -> ffmpeg se video -> YouTube upload.
-Sab kuch free hai (Gemini free API, edge-tts, Pexels, YouTube API, GitHub Actions).
+An autonomous pipeline that writes, produces and publishes YouTube Shorts every day. It runs entirely in the cloud on free tiers, needs no machine of mine to be switched on, and emails me when something goes wrong.
 
-## Aapko ye 5 kaam karne hain (sirf ek baar, ~15 minute)
+## What it does
 
-### 1. Gemini API key
-aistudio.google.com -> "Get API key" -> key copy karein. (Free tier)
+Every day the agent:
 
-### 2. Pexels API key
-pexels.com/api -> free account -> key copy karein.
+1. Writes a short script split into scenes (hook first, comment-bait last) with Gemini.
+2. Runs a second **fact-check pass** that removes doubtful or exaggerated claims.
+3. Records a voice-over **per scene**, so every sentence has exact timing.
+4. Finds stock footage **for each sentence** instead of one random clip for the whole video.
+5. Renders animated captions, synthesized background music and voice ducking with ffmpeg.
+6. Publishes the video to YouTube and sends me an email with the link.
 
-### 3. YouTube permission (sabse zaroori)
-1. console.cloud.google.com -> naya project banayein.
-2. "APIs & Services" -> Library -> "YouTube Data API v3" -> Enable.
-3. OAuth consent screen -> External -> app ka naam kuch bhi -> "Test users" mein apna Gmail add karein.
-4. Credentials -> Create credentials -> OAuth client ID -> Application type "Desktop app".
-5. JSON download karke `client_secret.json` naam se isi folder mein rakhein.
-6. Computer par: `pip install google-auth-oauthlib` phir `python get_refresh_token.py`.
-   Browser mein login karke Allow karein. Terminal mein CLIENT_ID, CLIENT_SECRET, REFRESH_TOKEN print honge.
-   (Agar computer nahi hai to Google Colab mein bhi chal sakta hai.)
-7. OAuth consent screen ko "Publish app" kar dein, warna refresh token 7 din mein expire ho jata hai.
+A second **promo mode** produces short brand advertisements (hook, offer, benefit, call to action, brand end card) and writes a ready-to-paste LinkedIn / X post for each one.
 
-### 4. GitHub repo
-1. github.com par naya **private** repo banayein.
-2. Ye files upload karein: main.py, requirements.txt, get_refresh_token.py, README.md.
-3. `daily.yml` ko `.github/workflows/daily.yml` path par rakhein (Add file -> Create new file -> naam mein `.github/workflows/daily.yml` likhein).
-4. Settings -> Secrets and variables -> Actions:
-   - Secrets: GEMINI_API_KEY, PEXELS_API_KEY, YT_CLIENT_ID, YT_CLIENT_SECRET, YT_REFRESH_TOKEN
-   - Variables (optional): CHANNEL_NICHE, LANGUAGE (Urdu/Hindi/English), VOICE, PRIVACY
+## Architecture
 
-### 5. Test
-Actions tab -> daily-video -> Run workflow. Video ban kar upload ho jayegi. Uske baad har roz 10 AM (PKT) par khud chalegi.
+```mermaid
+flowchart LR
+    A[GitHub Actions<br/>daily cron] --> B[Gemini<br/>script + fact-check]
+    B --> C[edge-tts<br/>voice per scene]
+    B --> D[Pixabay / Pexels<br/>footage per scene]
+    C --> E[ffmpeg<br/>captions, music, ducking]
+    D --> E
+    E --> F[GitHub Release]
+    F --> G[Google Apps Script<br/>runs in my Google account]
+    G --> H[YouTube upload]
+    G --> I[Email notification]
+```
 
-## Dhyan dein
-- Naye Google project ke upload YouTube private lock kar sakta hai jab tak audit na ho. Pehle PRIVACY=private rakhein, video dekhein, phir manually public karein ya audit request karein.
-- Awaaz ke liye VOICE: Urdu `ur-PK-AsadNeural` / `ur-PK-UzmaNeural`, Hindi `hi-IN-MadhurNeural`, English `en-US-GuyNeural`.
-- GitHub Actions free private repo par 2000 minute/mahina deta hai; ye job ~3-5 minute leti hai.
+Uploading from Google Apps Script instead of a stored OAuth refresh token means there is no token that expires and has to be renewed by hand.
+
+## Features
+
+- **Scene-based scripts** with rotating formats (myth vs fact, one surprising number, mini story, and more).
+- **Captions** in Urdu, Arabic, Hindi or English, rendered right-to-left correctly through libass.
+- **Original music**: a small generative synthesizer, so there are no copyright claims and nothing to download.
+- **Reliability**: retries on API failures, automatic fallback from Gemini to Groq, an atomic release update, and email alerts for failed uploads or a missing daily video.
+- **Promo mode** that only uses facts I provide about my brand, and never invents statistics, clients or testimonials.
+
+## Tech stack
+
+Python, Google Gemini, Groq (fallback), edge-tts, ffmpeg and libass, NumPy, GitHub Actions, Google Apps Script, YouTube Data API.
+
+## Project structure
+
+```
+main.py                    pipeline: script, voice, footage, render, publish
+music.py                   generative background music
+get_refresh_token.py       optional: direct API upload mode
+apps-script/Code.gs        uploader and notifications (runs in Google Apps Script)
+.github/workflows/
+    daily.yml              daily facts video
+    promo.yml              brand advertisement (Mon / Wed / Fri)
+```
+
+## Configuration
+
+Secrets (repository settings): `GEMINI_API_KEY`, `PIXABAY_API_KEY` or `PEXELS_API_KEY`, optional `GROQ_API_KEY`.
+
+Variables (all optional):
+
+| Variable | Purpose |
+|---|---|
+| `CHANNEL_NICHE` | Topic of the daily channel |
+| `LANGUAGE`, `VOICE`, `VOICE_RATE` | Narration language, voice and speed |
+| `MUSIC`, `MUSIC_VOLUME` | `off` disables music, volume defaults to `0.17` |
+| `CAPTIONS` | `off` disables captions |
+| `PROMO_BRAND`, `PROMO_ABOUT`, `PROMO_CTA` | Brand, facts about it and call to action for promo videos |
+| `PROMO_LANGUAGE`, `PROMO_VOICE` | Override language and voice for promo videos |
+
+## Setup in short
+
+1. Add the secrets and variables above.
+2. Create a Google Apps Script project, paste `apps-script/Code.gs`, enable the YouTube advanced service, and run `setup` once.
+3. Run the **daily-video** workflow manually to test. It then runs on its own schedule.
+
+## Responsible use
+
+Videos are made with AI and should be marked as altered or synthetic content in YouTube Studio. Stock footage comes from Pixabay and Pexels under their licenses. Scripts go through an automatic fact-check, but a human should still review the output regularly.
